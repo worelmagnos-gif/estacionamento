@@ -1,0 +1,6 @@
+{
+  "name": "PátioRotativo — Gestão de Estacionamento (Python DDD · BPMN · SoS · AST)",
+  "description": "Aplicativo em Python com arquitetura DDD, BPMN 2.0, System of Systems (SoS) e motor de regras via AST para estacionamento rotativo com cadastro de placas e cobrança por fração de horas.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
