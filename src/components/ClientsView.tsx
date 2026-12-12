@@ -8,12 +8,14 @@ interface ClientsViewProps {
   clientes: ClienteItem[];
   vagas: VagaItem[];
   onClienteCadastrado: () => Promise<void>;
+  onAbrirPrivacidade?: () => void;
 }
 
 export const ClientsView: React.FC<ClientsViewProps> = ({
   clientes,
   vagas,
   onClienteCadastrado,
+  onAbrirPrivacidade,
 }) => {
   const [nome, setNome] = useState('');
   const [documento, setDocumento] = useState('');
@@ -21,7 +23,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
   const [modalidade, setModalidade] = useState<ModalidadeCliente>('MENSALISTA_FIXO');
   const [placas, setPlacas] = useState('');
   const [vagaFixa, setVagaFixa] = useState('');
-  const [mensalidade, setMensalidade] = useState('380');
+  const [mensalidade, setMensalidade] = useState('0');
 
   const [salvando, setSalvando] = useState(false);
   const [mensagem, setMensagem] = useState<{ tipo: 'ok' | 'erro'; texto: string } | null>(null);
@@ -227,6 +229,18 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
               {mensagem.texto}
             </div>
           )}
+
+          <p className="text-[11px] leading-relaxed text-slate-500">
+            Os dados cadastrais e placas são tratados exclusivamente para controle de acesso, cobrança e reserva de vaga fixa conforme a{' '}
+            <button
+              type="button"
+              onClick={onAbrirPrivacidade}
+              className="font-medium text-sky-700 hover:underline"
+            >
+              Política de Privacidade (LGPD)
+            </button>
+            .
+          </p>
 
           <button
             type="submit"

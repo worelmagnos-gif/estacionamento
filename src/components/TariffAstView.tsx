@@ -19,7 +19,7 @@ export const TariffAstView: React.FC<TariffAstViewProps> = ({ tarifa, onAtualiza
   const [tetoDiario, setTetoDiario] = useState<string>(String(tarifa.teto_diario_reais));
   const [formulaAst, setFormulaAst] = useState<string>(tarifa.formula_ast);
 
-  const [simMinutos, setSimMinutos] = useState<number>(78);
+  const [simMinutos, setSimMinutos] = useState<number>(0);
   const [simTipo, setSimTipo] = useState<TipoVeiculo>('AUTOMOVEL');
   const [simulacao, setSimulacao] = useState<AvaliacaoAstResponse | null>(null);
 

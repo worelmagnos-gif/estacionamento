@@ -11,7 +11,9 @@ import {
   LayoutGrid,
   Menu,
   Plus,
+  RotateCcw,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
   Ticket,
   Users,
@@ -21,6 +23,7 @@ import { ArchitectureInspectorView } from './components/ArchitectureInspectorVie
 import { BpmnDiagramView } from './components/BpmnDiagramView';
 import { CheckoutModal } from './components/CheckoutModal';
 import { ClientsView } from './components/ClientsView';
+import { LegalPoliciesView, type LegalSecao } from './components/LegalPoliciesView';
 import { MercosulPlate } from './components/MercosulPlate';
 import { NotificationChatbotDrawer } from './components/NotificationChatbotDrawer';
 import { TariffAstView } from './components/TariffAstView';
@@ -35,7 +38,7 @@ import type {
   TipoVeiculo,
 } from './types/parking';
 
-type AbaAtiva = 'operacao' | 'clientes' | 'tarifa' | 'bpmn' | 'arquitetura';
+type AbaAtiva = 'operacao' | 'clientes' | 'tarifa' | 'bpmn' | 'arquitetura' | 'privacidade';
 
 const TITULOS_ABAS: Record<AbaAtiva, string> = {
   operacao: 'Operação & Pátio',
@@ -43,6 +46,7 @@ const TITULOS_ABAS: Record<AbaAtiva, string> = {
   tarifa: 'Tarifário & Motor AST',
   bpmn: 'Fluxo BPMN 2.0',
   arquitetura: 'Arquitetura SoS & DDD',
+  privacidade: 'Privacidade & Termos',
 };
 
 function formatarCronometro(segundosTotais: number): string {
@@ -55,6 +59,7 @@ function formatarCronometro(segundosTotais: number): string {
 
 export default function App() {
   const [aba, setAba] = useState<AbaAtiva>('operacao');
+  const [secaoLegal, setSecaoLegal] = useState<LegalSecao>('privacidade');
   const [menuMobileAberto, setMenuMobileAberto] = useState(false);
   const [chatbotAberto, setChatbotAberto] = useState(false);
 
@@ -89,6 +94,7 @@ export default function App() {
   const [estadiaTicket, setEstadiaTicket] = useState<EstadiaItem | null>(null);
   const [estadiaErroVaga, setEstadiaErroVaga] = useState<EstadiaItem | null>(null);
   const [acaoEmCursoId, setAcaoEmCursoId] = useState<string | null>(null);
+  const [resetandoSistema, setResetandoSistema] = useState(false);
 
   const placaInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -236,6 +242,18 @@ export default function App() {
     await carregarDashboard();
   };
 
+  const handleResetDiario = async () => {
+    setResetandoSistema(true);
+    try {
+      await parkingApi.resetarSistemaDiario();
+      await carregarDashboard();
+    } catch (err) {
+      setErroGeral(err instanceof Error ? err.message : 'Erro ao executar reset diário.');
+    } finally {
+      setResetandoSistema(false);
+    }
+  };
+
   const focarNovaEntrada = () => {
     setAba('operacao');
     setTimeout(() => {
@@ -329,6 +347,22 @@ export default function App() {
               <span>Arquitetura SoS & DDD</span>
             </button>
 
+            <button
+              type="button"
+              onClick={() => {
+                setSecaoLegal('privacidade');
+                setAba('privacidade');
+              }}
+              className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm font-medium transition-colors whitespace-nowrap ${
+                aba === 'privacidade'
+                  ? 'bg-sky-50 text-sky-900'
+                  : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+              }`}
+            >
+              <ShieldCheck className="h-4 w-4 shrink-0" />
+              <span>Privacidade & Termos</span>
+            </button>
+
             <div className="pt-2">
               <button
                 type="button"
@@ -377,7 +411,22 @@ export default function App() {
                   {dashboard.tarifa.teto_diario_brl}
                 </dd>
               </div>
+              <div className="flex items-center justify-between border-t border-slate-100 pt-2">
+                <dt className="text-slate-500">Reset automático</dt>
+                <dd className="font-mono font-medium text-slate-900 tabular-nums">
+                  {dashboard.reset_diario?.horario_reset ?? '23:59'} BRT
+                </dd>
+              </div>
             </dl>
+            <button
+              type="button"
+              disabled={resetandoSistema}
+              onClick={handleResetDiario}
+              className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-50"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>{resetandoSistema ? 'Zerando...' : 'Zerar tudo (0)'}</span>
+            </button>
           </div>
         )}
       </aside>
@@ -1074,6 +1123,10 @@ export default function App() {
               clientes={dashboard.clientes}
               vagas={dashboard.vagas}
               onClienteCadastrado={carregarDashboard}
+              onAbrirPrivacidade={() => {
+                setSecaoLegal('privacidade');
+                setAba('privacidade');
+              }}
             />
           ) : aba === 'tarifa' ? (
             <TariffAstView tarifa={dashboard.tarifa} onAtualizarTarifa={carregarDashboard} />
@@ -1084,6 +1137,12 @@ export default function App() {
               estadiasAtivas={dashboard.estadias_ativas}
               historicoFinalizadas={dashboard.historico_finalizadas}
             />
+          ) : aba === 'privacidade' ? (
+            <LegalPoliciesView
+              secaoInicial={secaoLegal}
+              tarifa={dashboard.tarifa}
+              onSolicitacaoRegistrada={carregarDashboard}
+            />
           ) : (
             <ArchitectureInspectorView
               sistemasSos={dashboard.sos.sistemas}
@@ -1091,6 +1150,54 @@ export default function App() {
             />
           )}
         </main>
+
+        <footer className="border-t border-slate-200 bg-white px-4 py-4 sm:px-8">
+          <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
+            <span>© 2026 PátioRotativo · Conformidade LGPD (Lei nº 13.709/2018)</span>
+            <div className="flex flex-wrap items-center gap-4">
+              <button
+                type="button"
+                onClick={() => {
+                  setSecaoLegal('privacidade');
+                  setAba('privacidade');
+                }}
+                className="hover:text-slate-900 hover:underline whitespace-nowrap"
+              >
+                Política de Privacidade
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSecaoLegal('termos');
+                  setAba('privacidade');
+                }}
+                className="hover:text-slate-900 hover:underline whitespace-nowrap"
+              >
+                Termos de Uso & Regulamento
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSecaoLegal('cookies');
+                  setAba('privacidade');
+                }}
+                className="hover:text-slate-900 hover:underline whitespace-nowrap"
+              >
+                Cookies & Segurança
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSecaoLegal('direitos');
+                  setAba('privacidade');
+                }}
+                className="hover:text-slate-900 hover:underline whitespace-nowrap"
+              >
+                Canal do Titular (DPO)
+              </button>
+            </div>
+          </div>
+        </footer>
       </div>
 
       {estadiaCheckout && (

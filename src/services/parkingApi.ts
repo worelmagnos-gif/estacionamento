@@ -9,6 +9,7 @@ import type {
   ModalidadeCliente,
   PoliticaTarifa,
   ReciboPagamento,
+  ResetDiarioInfo,
   TipoVeiculo,
 } from '../types/parking';
 
@@ -164,5 +165,12 @@ export const parkingApi = {
 
   obterArquiteturaAst(): Promise<ArquiteturaAstResponse> {
     return requestJson<ArquiteturaAstResponse>('/api/arquitetura/ast');
+  },
+
+  resetarSistemaDiario(): Promise<ResetDiarioInfo> {
+    return requestJson<ResetDiarioInfo>('/api/sistema/reset', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
   },
 };

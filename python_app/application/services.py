@@ -67,6 +67,32 @@ class EstacionamentoApplicationService:
         )
         self.sos_event_logger.registrar_aviso(aviso)
 
+    def verificar_reset_diario(self) -> bool:
+        fn = getattr(self.sos_event_logger, "verificar_e_aplicar_reset_diario", None)
+        return bool(fn()) if callable(fn) else False
+
+    def resetar_sistema_diario(self) -> dict[str, Any]:
+        fn = getattr(self.sos_event_logger, "executar_reset_diario", None)
+        if callable(fn):
+            return fn()
+        return {
+            "horario_reset": "23:59",
+            "fuso_horario": "America/Sao_Paulo",
+            "ultimo_reset_em": datetime.now(timezone.utc).isoformat(),
+            "proximo_reset_em": datetime.now(timezone.utc).isoformat(),
+        }
+
+    def obter_status_reset_diario(self) -> dict[str, Any]:
+        fn = getattr(self.sos_event_logger, "obter_status_reset_diario", None)
+        if callable(fn):
+            return fn()
+        return {
+            "horario_reset": "23:59",
+            "fuso_horario": "America/Sao_Paulo",
+            "ultimo_reset_em": datetime.now(timezone.utc).isoformat(),
+            "proximo_reset_em": datetime.now(timezone.utc).isoformat(),
+        }
+
     def registrar_entrada(
         self,
         placa_raw: str,
@@ -74,6 +100,7 @@ class EstacionamentoApplicationService:
         vaga_codigo: str | None = None,
         minutos_retroativos: int = 0,
     ) -> dict[str, Any]:
+        self.verificar_reset_diario()
         placa = self.sos.slpr.validar_e_normalizar(placa_raw)
         existente = self.estadia_repo.buscar_ativa_por_placa(placa.codigo)
         if existente:
@@ -183,6 +210,7 @@ class EstacionamentoApplicationService:
         vaga_fixa_codigo: str | None = None,
         mensalidade_reais: float = 0.0,
     ) -> dict[str, Any]:
+        self.verificar_reset_diario()
         nome_limpo = nome.strip()
         if len(nome_limpo) < 2:
             raise ValueError("Informe o nome completo do cliente.")
@@ -573,6 +601,7 @@ class EstacionamentoApplicationService:
         }
 
     def obter_dashboard(self) -> dict[str, Any]:
+        self.verificar_reset_diario()
         politica = self.tarifa_repo.obter_politica_atual()
         vagas = self.vaga_repo.listar_todas()
         clientes = self.cliente_repo.listar_todos()
@@ -665,6 +694,7 @@ class EstacionamentoApplicationService:
                 ),
                 "eventos": eventos_sos,
             },
+            "reset_diario": self.obter_status_reset_diario(),
         }
 
     def _serializar_cliente(self, c: ClienteEstacionamento) -> dict[str, Any]:

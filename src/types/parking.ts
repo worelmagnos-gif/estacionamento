@@ -154,6 +154,13 @@ export interface SoSEventoItem {
   timestamp: string;
 }
 
+export interface ResetDiarioInfo {
+  horario_reset: string;
+  fuso_horario: string;
+  ultimo_reset_em: string;
+  proximo_reset_em: string;
+}
+
 export interface DashboardPayload {
   metricas: {
     vagas_totais: number;
@@ -183,6 +190,7 @@ export interface DashboardPayload {
     sistemas: SoSSistemaItem[];
     eventos: SoSEventoItem[];
   };
+  reset_diario?: ResetDiarioInfo;
 }
 
 export interface ReciboPagamento {

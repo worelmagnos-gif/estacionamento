@@ -35,16 +35,50 @@ from python_app.sos.constituent_systems import (
 )
 
 
+try:
+    from zoneinfo import ZoneInfo
+
+    TZ_BRT = ZoneInfo("America/Sao_Paulo")
+except Exception:
+    TZ_BRT = timezone(timedelta(hours=-3), name="BRT")
+
+
+def calcular_marcos_reset_diario(agora_utc: datetime | None = None) -> tuple[datetime, datetime]:
+    """Retorna (ultimo_marco_2359_utc, proximo_marco_2359_utc) considerando 23:59 BRT."""
+    ref_utc = agora_utc or datetime.now(timezone.utc)
+    ref_brt = ref_utc.astimezone(TZ_BRT)
+    marco_hoje_brt = ref_brt.replace(hour=23, minute=59, second=0, microsecond=0)
+    if ref_brt >= marco_hoje_brt:
+        ultimo_marco = marco_hoje_brt
+        proximo_marco = marco_hoje_brt + timedelta(days=1)
+    else:
+        ultimo_marco = marco_hoje_brt - timedelta(days=1)
+        proximo_marco = marco_hoje_brt
+    return ultimo_marco.astimezone(timezone.utc), proximo_marco.astimezone(timezone.utc)
+
+
 class SqlitePersistenceContext(EstadiaRepository, VagaRepository, ClienteRepository, TarifaRepository):
     """Implementa os repositórios DDD, log SoS e central de avisos do Chatbot sobre SQLite."""
 
     def __init__(self, db_path: str | Path | None = None) -> None:
-        base_dir = Path(__file__).resolve().parent.parent.parent / "data"
-        base_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = str(db_path or (base_dir / "estacionamento.db"))
+        if db_path:
+            self.db_path = str(db_path)
+            Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+        else:
+            base_dir = Path(__file__).resolve().parent.parent.parent / "data"
+            try:
+                base_dir.mkdir(parents=True, exist_ok=True)
+                probe = base_dir / ".write_test"
+                probe.touch()
+                probe.unlink()
+            except OSError:
+                base_dir = Path("/tmp/patiorotativo_data")
+                base_dir.mkdir(parents=True, exist_ok=True)
+            self.db_path = str(base_dir / "estacionamento.db")
         self._lock = threading.RLock()
         self._inicializar_schema()
         self._semear_se_vazio()
+        self.verificar_e_aplicar_reset_diario()
 
     def _conn(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, check_same_thread=False)
@@ -140,10 +174,15 @@ class SqlitePersistenceContext(EstadiaRepository, VagaRepository, ClienteReposit
                     lido INTEGER NOT NULL DEFAULT 0,
                     timestamp TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS sistema_config (
+                    chave TEXT PRIMARY KEY,
+                    valor TEXT NOT NULL
+                );
                 """
             )
 
-            # Migrações seguras caso o banco já exista da versão anterior
+            # Migrações seguras caso o banco já exista
             self._garantir_coluna(conn, "vagas", "vaga_fixa_cliente_id", "TEXT")
             self._garantir_coluna(conn, "vagas", "vaga_fixa_cliente_nome", "TEXT")
 
@@ -168,190 +207,137 @@ class SqlitePersistenceContext(EstadiaRepository, VagaRepository, ClienteReposit
                 )
 
     def _semear_se_vazio(self) -> None:
+        with self._lock, self._conn() as conn:
+            qtd_tarifa = conn.execute("SELECT COUNT(*) FROM tarifa_politica").fetchone()[0]
+            if qtd_tarifa == 0:
+                conn.execute(
+                    """
+                    INSERT INTO tarifa_politica (
+                        id, tolerancia_minutos, fracao_minutos,
+                        valor_primeira_hora_centavos, valor_fracao_centavos,
+                        teto_diario_centavos, formula_ast
+                    ) VALUES (1, 15, 15, 1200, 350, 6000, ?)
+                    """,
+                    (DEFAULT_FORMULA_AST,),
+                )
+
+            qtd_vagas = conn.execute("SELECT COUNT(*) FROM vagas").fetchone()[0]
+            if qtd_vagas == 0:
+                vagas_iniciais = [
+                    ("A1", "Setor A · Coberto", "AUTOMOVEL"),
+                    ("A2", "Setor A · Coberto", "AUTOMOVEL"),
+                    ("A3", "Setor A · Coberto", "ELETRICO"),
+                    ("A4", "Setor A · Coberto", "AUTOMOVEL"),
+                    ("A5", "Setor A · Coberto", "UTILITARIO"),
+                    ("A6", "Setor A · Coberto", "AUTOMOVEL"),
+                    ("B1", "Setor B · Rotativo", "AUTOMOVEL"),
+                    ("B2", "Setor B · Rotativo", "AUTOMOVEL"),
+                    ("B3", "Setor B · Rotativo", "UTILITARIO"),
+                    ("B4", "Setor B · Rotativo", "AUTOMOVEL"),
+                    ("B5", "Setor B · Motos", "MOTOCICLETA"),
+                    ("B6", "Setor B · Motos", "MOTOCICLETA"),
+                ]
+                conn.executemany(
+                    "INSERT INTO vagas (codigo, setor, tipo_preferencial, ocupada) VALUES (?, ?, ?, 0)",
+                    vagas_iniciais,
+                )
+
+            # Todos os itens operacionais devem iniciar zerados (0)
+            zero_init = conn.execute(
+                "SELECT valor FROM sistema_config WHERE chave = 'zero_init_v1'"
+            ).fetchone()
+            if not zero_init:
+                agora_iso = datetime.now(timezone.utc).isoformat()
+                conn.execute("DELETE FROM estadias")
+                conn.execute("DELETE FROM clientes")
+                conn.execute("DELETE FROM sos_eventos")
+                conn.execute("DELETE FROM avisos_chatbot")
+                conn.execute(
+                    """
+                    UPDATE vagas SET
+                        ocupada = 0,
+                        estadia_atual_id = NULL,
+                        placa_atual = NULL,
+                        vaga_fixa_cliente_id = NULL,
+                        vaga_fixa_cliente_nome = NULL
+                    """
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO sistema_config (chave, valor) VALUES ('zero_init_v1', '1')"
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO sistema_config (chave, valor) VALUES ('ultimo_reset_em', ?)",
+                    (agora_iso,),
+                )
+
+            ultimo_cfg = conn.execute(
+                "SELECT valor FROM sistema_config WHERE chave = 'ultimo_reset_em'"
+            ).fetchone()
+            if not ultimo_cfg:
+                conn.execute(
+                    "INSERT OR REPLACE INTO sistema_config (chave, valor) VALUES ('ultimo_reset_em', ?)",
+                    (datetime.now(timezone.utc).isoformat(),),
+                )
+
+    def executar_reset_diario(self, agora_utc: datetime | None = None) -> dict[str, Any]:
+        """Zera todos os itens operacionais (estadias, clientes, reservas, eventos e avisos)."""
+        ref_utc = agora_utc or datetime.now(timezone.utc)
+        agora_iso = ref_utc.isoformat()
+        with self._lock, self._conn() as conn:
+            conn.execute("DELETE FROM estadias")
+            conn.execute("DELETE FROM clientes")
+            conn.execute("DELETE FROM sos_eventos")
+            conn.execute("DELETE FROM avisos_chatbot")
+            conn.execute(
+                """
+                UPDATE vagas SET
+                    ocupada = 0,
+                    estadia_atual_id = NULL,
+                    placa_atual = NULL,
+                    vaga_fixa_cliente_id = NULL,
+                    vaga_fixa_cliente_nome = NULL
+                """
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO sistema_config (chave, valor) VALUES ('ultimo_reset_em', ?)",
+                (agora_iso,),
+            )
+        return self.obter_status_reset_diario(ref_utc)
+
+    def verificar_e_aplicar_reset_diario(self, agora_utc: datetime | None = None) -> bool:
+        """Verifica se já passou das 23:59 BRT desde o último reset e aplica o reset diário."""
+        ref_utc = agora_utc or datetime.now(timezone.utc)
+        ultimo_marco_2359, _ = calcular_marcos_reset_diario(ref_utc)
         with self._lock:
             with self._conn() as conn:
-                qtd_tarifa = conn.execute("SELECT COUNT(*) FROM tarifa_politica").fetchone()[0]
-                if qtd_tarifa == 0:
-                    conn.execute(
-                        """
-                        INSERT INTO tarifa_politica (
-                            id, tolerancia_minutos, fracao_minutos,
-                            valor_primeira_hora_centavos, valor_fracao_centavos,
-                            teto_diario_centavos, formula_ast
-                        ) VALUES (1, 15, 15, 1200, 350, 6000, ?)
-                        """,
-                        (DEFAULT_FORMULA_AST,),
-                    )
+                row = conn.execute(
+                    "SELECT valor FROM sistema_config WHERE chave = 'ultimo_reset_em'"
+                ).fetchone()
+            if not row:
+                self.executar_reset_diario(ref_utc)
+                return True
+            ultimo_reset = datetime.fromisoformat(row["valor"])
+            if ultimo_reset.tzinfo is None:
+                ultimo_reset = ultimo_reset.replace(tzinfo=timezone.utc)
+            if ultimo_reset < ultimo_marco_2359:
+                self.executar_reset_diario(ref_utc)
+                return True
+            return False
 
-                qtd_vagas = conn.execute("SELECT COUNT(*) FROM vagas").fetchone()[0]
-                if qtd_vagas == 0:
-                    vagas_iniciais = [
-                        ("A1", "Setor A · Coberto", "AUTOMOVEL"),
-                        ("A2", "Setor A · Coberto", "AUTOMOVEL"),
-                        ("A3", "Setor A · Coberto", "ELETRICO"),
-                        ("A4", "Setor A · Coberto", "AUTOMOVEL"),
-                        ("A5", "Setor A · Coberto", "UTILITARIO"),
-                        ("A6", "Setor A · Coberto", "AUTOMOVEL"),
-                        ("B1", "Setor B · Rotativo", "AUTOMOVEL"),
-                        ("B2", "Setor B · Rotativo", "AUTOMOVEL"),
-                        ("B3", "Setor B · Rotativo", "UTILITARIO"),
-                        ("B4", "Setor B · Rotativo", "AUTOMOVEL"),
-                        ("B5", "Setor B · Motos", "MOTOCICLETA"),
-                        ("B6", "Setor B · Motos", "MOTOCICLETA"),
-                    ]
-                    conn.executemany(
-                        "INSERT INTO vagas (codigo, setor, tipo_preferencial, ocupada) VALUES (?, ?, ?, 0)",
-                        vagas_iniciais,
-                    )
-
-                qtd_clientes = conn.execute("SELECT COUNT(*) FROM clientes").fetchone()[0]
-                qtd_estadias = conn.execute("SELECT COUNT(*) FROM estadias").fetchone()[0]
-                qtd_avisos = conn.execute("SELECT COUNT(*) FROM avisos_chatbot").fetchone()[0]
-
-            if qtd_clientes == 0:
-                clientes_seed = [
-                    ClienteEstacionamento(
-                        id="cli-fixo-1",
-                        nome="Mariana Costa",
-                        documento="384.910.220-11",
-                        telefone="(11) 99284-1102",
-                        modalidade=ModalidadeCliente.MENSALISTA_FIXO,
-                        placas=[PlacaMercosul("GHI7E33")],
-                        vaga_fixa_codigo="A4",
-                        mensalidade=Dinheiro.de_reais(380.0),
-                    ),
-                    ClienteEstacionamento(
-                        id="cli-fixo-2",
-                        nome="Carlos Mendes",
-                        documento="129.443.870-05",
-                        telefone="(11) 98412-7740",
-                        modalidade=ModalidadeCliente.MENSALISTA_FIXO,
-                        placas=[PlacaMercosul("JKL2M44"), PlacaMercosul("JKL9N01")],
-                        vaga_fixa_codigo="B4",
-                        mensalidade=Dinheiro.de_reais(420.0),
-                    ),
-                    ClienteEstacionamento(
-                        id="cli-rot-1",
-                        nome="Fernanda Lima",
-                        documento="512.008.390-44",
-                        telefone="(11) 97120-5591",
-                        modalidade=ModalidadeCliente.ROTATIVO_CADASTRO,
-                        placas=[PlacaMercosul("BRA2E19")],
-                        vaga_fixa_codigo=None,
-                        mensalidade=Dinheiro(0),
-                    ),
-                ]
-                for cli in clientes_seed:
-                    self.salvar(cli)
-                    if cli.vaga_fixa_codigo:
-                        v = self.buscar_por_codigo(cli.vaga_fixa_codigo)
-                        if v and not v.vaga_fixa_cliente_id:
-                            v.reservar_para_cliente(cli.id, cli.nome)
-                            self.salvar(v)
-
-            if qtd_estadias == 0:
-                agora = datetime.now(timezone.utc)
-                politica = self.obter_politica_atual()
-
-                exemplos_ativos = [
-                    ("BRA2E19", TipoVeiculo.AUTOMOVEL, "A1", 11, False, "cli-rot-1", "Fernanda Lima"),
-                    ("FGT8A42", TipoVeiculo.UTILITARIO, "A5", 46, False, None, None),
-                    ("MKS4J88", TipoVeiculo.ELETRICO, "A3", 78, False, None, None),
-                    ("GHI7E33", TipoVeiculo.AUTOMOVEL, "A4", 125, True, "cli-fixo-1", "Mariana Costa"),
-                ]
-                for placa_str, tipo, vaga_cod, mins, eh_fixa, cli_id, cli_nome in exemplos_ativos:
-                    placa = PlacaMercosul(placa_str)
-                    entrada_em = agora - timedelta(minutes=mins)
-                    estadia = EstadiaRotativa.registrar_entrada(
-                        placa=placa,
-                        tipo_veiculo=tipo,
-                        vaga_codigo=vaga_cod,
-                        entrada_em=entrada_em,
-                        cliente_id=cli_id,
-                        cliente_nome=cli_nome,
-                        eh_vaga_fixa=eh_fixa,
-                    )
-                    node, trilha = BpmnWorkflowEngine.criar_trilha_entrada(
-                        placa.formatada, vaga_cod, estadia.ticket.codigo, eh_vaga_fixa=eh_fixa
-                    )
-                    estadia.bpmn_node_atual = node
-                    estadia.bpmn_historico = trilha
-                    self.salvar(estadia)
-                    vaga = self.buscar_por_codigo(vaga_cod)
-                    if vaga:
-                        vaga.ocupar(estadia.id, placa.codigo)
-                        self.salvar(vaga)
-                    self.registrar_evento_sos(
-                        SoSEventRecord(
-                            id=f"seed-{placa.codigo}",
-                            sistema_origem="SLPR",
-                            sistema_destino="SCV",
-                            tipo_evento="PlacaValidadaParaEntrada",
-                            payload=f"Ticket {estadia.ticket.codigo} · Placa {placa.formatada} na vaga {vaga_cod}.",
-                            timestamp=entrada_em.isoformat(),
-                        )
-                    )
-
-                exemplos_concluidos = [
-                    ("KLM3B70", TipoVeiculo.AUTOMOVEL, "A2", 95, MetodoPagamento.PIX),
-                    ("XYZ5D11", TipoVeiculo.MOTOCICLETA, "B5", 52, MetodoPagamento.CARTAO_DEBITO),
-                ]
-                for idx, (placa_str, tipo, vaga_cod, mins, metodo) in enumerate(exemplos_concluidos):
-                    placa = PlacaMercosul(placa_str)
-                    entrada = agora - timedelta(minutes=mins + 35 + idx * 20)
-                    estadia = EstadiaRotativa.registrar_entrada(
-                        placa=placa,
-                        tipo_veiculo=tipo,
-                        vaga_codigo=vaga_cod,
-                        entrada_em=entrada,
-                    )
-                    node, trilha = BpmnWorkflowEngine.criar_trilha_entrada(
-                        placa.formatada, vaga_cod, estadia.ticket.codigo
-                    )
-                    estadia.bpmn_node_atual = node
-                    estadia.bpmn_historico = trilha
-                    calc = TarifaAstEngine.calcular(mins, tipo, politica)
-                    pago_em = entrada + timedelta(minutes=mins)
-                    estadia.confirmar_pagamento(
-                        valor=calc.valor_final,
-                        metodo=metodo,
-                        minutos_cobrados=mins,
-                        fracoes_cobradas=calc.fracoes_adicionais,
-                        instante=pago_em,
-                    )
-                    node_p, trilha_p = BpmnWorkflowEngine.registrar_transicao_pagamento(
-                        estadia.bpmn_historico,
-                        calc.em_tolerancia,
-                        calc.valor_final.formatado_brl,
-                        metodo.value,
-                    )
-                    estadia.bpmn_node_atual = node_p
-                    estadia.bpmn_historico = trilha_p
-                    estadia.liberar_saida(instante=pago_em + timedelta(minutes=3))
-                    node_s, trilha_s = BpmnWorkflowEngine.registrar_transicao_saida(
-                        estadia.bpmn_historico, vaga_cod, estadia.ticket.codigo
-                    )
-                    estadia.bpmn_node_atual = node_s
-                    estadia.bpmn_historico = trilha_s
-                    self.salvar(estadia)
-
-            if qtd_avisos == 0:
-                self.registrar_aviso(
-                    SBOTAvisosOperacionais.criar_aviso(
-                        nivel="INFO",
-                        titulo="Monitoramento de Pátio & Tickets Ativo",
-                        mensagem="Chatbot de avisos conectado ao barramento SoS. Vagas fixas A4 (Mariana Costa) e B4 (Carlos Mendes) monitoradas.",
-                    )
-                )
-                self.registrar_aviso(
-                    SBOTAvisosOperacionais.criar_aviso(
-                        nivel="ALERTA",
-                        titulo="Tolerância próxima do vencimento",
-                        mensagem="Veículo BRA2E19 na vaga A1 está com 11 min (tolerância de 15 min antes de iniciar 1ª hora).",
-                        placa="BRA2E19",
-                        vaga_codigo="A1",
-                    )
-                )
+    def obter_status_reset_diario(self, agora_utc: datetime | None = None) -> dict[str, Any]:
+        ref_utc = agora_utc or datetime.now(timezone.utc)
+        _, proximo_marco_2359 = calcular_marcos_reset_diario(ref_utc)
+        with self._lock, self._conn() as conn:
+            row = conn.execute(
+                "SELECT valor FROM sistema_config WHERE chave = 'ultimo_reset_em'"
+            ).fetchone()
+        ultimo_iso = row["valor"] if row else ref_utc.isoformat()
+        return {
+            "horario_reset": "23:59",
+            "fuso_horario": "America/Sao_Paulo",
+            "ultimo_reset_em": ultimo_iso,
+            "proximo_reset_em": proximo_marco_2359.isoformat(),
+        }
 
     @staticmethod
     def _row_para_estadia(row: sqlite3.Row) -> EstadiaRotativa:

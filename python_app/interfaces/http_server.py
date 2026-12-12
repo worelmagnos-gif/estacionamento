@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -133,6 +134,11 @@ class EstacionamentoHttpHandler(BaseHTTPRequestHandler):
                 self._enviar_json(HTTPStatus.OK, res)
                 return
 
+            if path == "/sistema/reset":
+                res = _SERVICO.resetar_sistema_diario()
+                self._enviar_json(HTTPStatus.OK, res)
+                return
+
             m_simular = re.match(r"^/estadias/([^/]+)/simular-tempo$", path)
             if m_simular:
                 res = _SERVICO.simular_tempo(
@@ -204,9 +210,23 @@ class EstacionamentoHttpHandler(BaseHTTPRequestHandler):
             self._enviar_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"erro": f"Erro interno: {exc}"})
 
 
+def _iniciar_agendador_reset(stop_event: threading.Event) -> None:
+    def _loop() -> None:
+        while not stop_event.wait(15.0):
+            try:
+                _SERVICO.verificar_reset_diario()
+            except Exception:
+                pass
+
+    t = threading.Thread(target=_loop, name="reset-diario-2359", daemon=True)
+    t.start()
+
+
 def main() -> None:
     host = os.environ.get("PYTHON_API_HOST", "127.0.0.1")
     port = int(os.environ.get("PYTHON_API_PORT", "8001"))
+    stop_event = threading.Event()
+    _iniciar_agendador_reset(stop_event)
     server = ThreadingHTTPServer((host, port), EstacionamentoHttpHandler)
     print(f"Python DDD/BPMN/SoS/AST Parking Engine listening on http://{host}:{port}", flush=True)
     try:
@@ -214,6 +234,7 @@ def main() -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        stop_event.set()
         server.server_close()
 
 
