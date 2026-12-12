@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CheckCircle2, CreditCard, DoorOpen, QrCode, Banknote, X } from 'lucide-react';
+import { Banknote, CheckCircle2, CreditCard, DoorOpen, QrCode, Ticket, X } from 'lucide-react';
 import type { EstadiaItem, MetodoPagamento, ReciboPagamento } from '../types/parking';
 import { MercosulPlate } from './MercosulPlate';
 
@@ -11,6 +11,7 @@ interface CheckoutModalProps {
     recibo: ReciboPagamento;
   }>;
   onLiberarSaida: (estadiaId: string) => Promise<void>;
+  onAbrirTicket?: (estadia: EstadiaItem) => void;
 }
 
 const METODOS: Array<{ id: MetodoPagamento; rotulo: string; icon: React.ReactNode }> = [
@@ -25,8 +26,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   onClose,
   onConfirmarPagamento,
   onLiberarSaida,
+  onAbrirTicket,
 }) => {
-  const [metodo, setMetodo] = useState<MetodoPagamento>('PIX');
+  const [metodo, setMetodo] = useState<MetodoPagamento>(
+    estadia.eh_vaga_fixa ? 'ISENTO_VAGA_FIXA' : 'PIX',
+  );
   const [processando, setProcessando] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
   const [recibo, setRecibo] = useState<ReciboPagamento | null>(null);
@@ -73,12 +77,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
           <div>
             <h2 id="checkout-modal-title" className="text-base font-semibold text-slate-900">
-              {estadiaAtual.status === 'AGUARDANDO_SAIDA'
-                ? 'Liberação de Cancela de Saída'
-                : 'Pagamento Rotativo por Fração de Horas'}
+              {estadiaAtual.eh_vaga_fixa
+                ? 'Saída de Cliente com Vaga Fixa'
+                : estadiaAtual.status === 'AGUARDANDO_SAIDA'
+                  ? 'Validação de Ticket & Liberação de Cancela'
+                  : 'Baixa de Ticket & Pagamento Rotativo'}
             </h2>
-            <p className="mt-0.5 text-xs text-slate-500">
-              Vaga {estadiaAtual.vaga_codigo} · {estadiaAtual.tipo_veiculo_rotulo} · Fluxo SPR / SCV
+            <p className="mt-0.5 font-mono text-xs text-slate-500">
+              Ticket {estadiaAtual.ticket_codigo} · Vaga {estadiaAtual.vaga_codigo} ·{' '}
+              {estadiaAtual.tipo_veiculo_rotulo}
             </p>
           </div>
           <button
@@ -93,7 +100,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
         <div className="space-y-5 p-6">
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-5">
-            <MercosulPlate placa={estadiaAtual.placa} padrao={estadiaAtual.padrao_placa} size="md" />
+            <div>
+              <MercosulPlate placa={estadiaAtual.placa} padrao={estadiaAtual.padrao_placa} size="md" />
+              {estadiaAtual.cliente_nome && (
+                <div className="mt-2 text-xs font-medium text-slate-700">
+                  Cliente: {estadiaAtual.cliente_nome}
+                  {estadiaAtual.eh_vaga_fixa ? ' (Mensalista Vaga Fixa)' : ''}
+                </div>
+              )}
+            </div>
             <div className="text-right">
               <div className="text-xs font-medium text-slate-500">Tempo apurado</div>
               <div className="font-mono text-2xl font-semibold text-slate-900 tabular-nums">
@@ -109,12 +124,14 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             <div>
               <div className="text-xs text-slate-500">Regra aplicada (AST)</div>
               <div className="mt-1 text-sm font-medium text-slate-900">
-                {estadiaAtual.calculo_ast.em_tolerancia
-                  ? 'Isenção por tolerância'
-                  : `${estadiaAtual.calculo_ast.fracoes_adicionais} fração(ões) extra(s)`}
+                {estadiaAtual.eh_vaga_fixa
+                  ? 'Isento · Mensalista Vaga Fixa'
+                  : estadiaAtual.calculo_ast.em_tolerancia
+                    ? 'Isenção por tolerância'
+                    : `${estadiaAtual.calculo_ast.fracoes_adicionais} fração(ões) extra(s)`}
               </div>
               <div className="mt-0.5 text-xs text-slate-500">
-                Multiplicador {estadiaAtual.multiplicador}x · {estadiaAtual.calculo_ast.ast_nos_total} nós AST
+                Ticket {estadiaAtual.ticket_codigo} · {estadiaAtual.multiplicador}x
               </div>
             </div>
             <div className="text-right">
@@ -128,7 +145,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             </div>
           </div>
 
-          {estadiaAtual.status === 'ESTACIONADO' && (
+          {estadiaAtual.status === 'ESTACIONADO' && !estadiaAtual.eh_vaga_fixa && (
             <div>
               <div className="mb-2 text-xs font-medium text-slate-700">Método de Pagamento Rotativo</div>
               <div className="grid grid-cols-2 gap-2">
@@ -158,7 +175,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-900">
               <div className="flex items-center gap-2 font-semibold">
                 <CheckCircle2 className="h-4 w-4 text-emerald-700" />
-                <span>Pagamento confirmado pelo sistema SPR</span>
+                <span>Ticket {recibo.ticket_codigo} liquidado pelo sistema SPR</span>
               </div>
               <div className="mt-2 grid grid-cols-2 gap-2 font-mono tabular-nums">
                 <span>Transação: {recibo.transacao_id}</span>
@@ -174,35 +191,53 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-3 border-t border-slate-200 px-6 py-4">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
-          >
-            Fechar
-          </button>
-
-          {estadiaAtual.status === 'ESTACIONADO' ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-6 py-4">
+          {onAbrirTicket ? (
             <button
               type="button"
-              onClick={handlePagar}
-              disabled={processando}
-              className="rounded-lg bg-sky-700 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-sky-800 disabled:opacity-60 whitespace-nowrap"
+              onClick={() => {
+                onClose();
+                onAbrirTicket(estadiaAtual);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
             >
-              {processando ? 'Processando...' : `Confirmar Pagamento (${estadiaAtual.calculo_ast.valor_brl})`}
+              <Ticket className="h-3.5 w-3.5" />
+              <span>Ver Ticket</span>
             </button>
           ) : (
+            <div />
+          )}
+
+          <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={handleLiberar}
-              disabled={processando}
-              className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-emerald-800 disabled:opacity-60 whitespace-nowrap"
+              onClick={onClose}
+              className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
             >
-              <DoorOpen className="h-3.5 w-3.5" />
-              <span>{processando ? 'Liberando...' : 'Liberar Cancela de Saída'}</span>
+              Fechar
             </button>
-          )}
+
+            {estadiaAtual.eh_vaga_fixa || estadiaAtual.status === 'AGUARDANDO_SAIDA' ? (
+              <button
+                type="button"
+                onClick={handleLiberar}
+                disabled={processando}
+                className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-emerald-800 disabled:opacity-60 whitespace-nowrap"
+              >
+                <DoorOpen className="h-3.5 w-3.5" />
+                <span>{processando ? 'Liberando...' : 'Validar Ticket & Liberar Saída'}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handlePagar}
+                disabled={processando}
+                className="rounded-lg bg-sky-700 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-sky-800 disabled:opacity-60 whitespace-nowrap"
+              >
+                {processando ? 'Processando...' : `Confirmar Pagamento (${estadiaAtual.calculo_ast.valor_brl})`}
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>

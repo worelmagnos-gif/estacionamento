@@ -41,12 +41,27 @@ class MetodoPagamento(str, Enum):
     CARTAO_CREDITO = "CARTAO_CREDITO"
     CARTAO_DEBITO = "CARTAO_DEBITO"
     DINHEIRO = "DINHEIRO"
+    ISENTO_VAGA_FIXA = "ISENTO_VAGA_FIXA"
+    ENTRADA_ERRADA = "ENTRADA_ERRADA"
 
 
 class StatusEstadia(str, Enum):
     ESTACIONADO = "ESTACIONADO"
     AGUARDANDO_SAIDA = "AGUARDANDO_SAIDA"
     FINALIZADO = "FINALIZADO"
+    ENTRADA_ERRADA = "ENTRADA_ERRADA"
+
+
+class ModalidadeCliente(str, Enum):
+    MENSALISTA_FIXO = "MENSALISTA_FIXO"
+    ROTATIVO_CADASTRO = "ROTATIVO_CADASTRO"
+
+    @property
+    def rotulo_pt(self) -> str:
+        return {
+            ModalidadeCliente.MENSALISTA_FIXO: "Mensalista · Vaga Fixa",
+            ModalidadeCliente.ROTATIVO_CADASTRO: "Cliente Rotativo",
+        }[self]
 
 
 @dataclass(frozen=True)
@@ -72,6 +87,18 @@ class PlacaMercosul:
         if self.padrao == "Mercosul":
             return self.codigo
         return f"{self.codigo[:3]}-{self.codigo[3:]}"
+
+
+@dataclass(frozen=True)
+class TicketEstacionamento:
+    """Value Object que identifica o ticket (tictic) emitido na entrada e validado na saída."""
+
+    codigo: str
+    codigo_barras: str
+
+    def __post_init__(self) -> None:
+        if not self.codigo.strip():
+            raise ValueError("Código do ticket não pode ser vazio.")
 
 
 @dataclass(frozen=True)

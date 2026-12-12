@@ -1,9 +1,12 @@
 import type {
   ArquiteturaAstResponse,
   AvaliacaoAstResponse,
+  AvisoChatbotItem,
+  ClienteItem,
   DashboardPayload,
   EstadiaItem,
   MetodoPagamento,
+  ModalidadeCliente,
   PoliticaTarifa,
   ReciboPagamento,
   TipoVeiculo,
@@ -42,6 +45,41 @@ export const parkingApi = {
     });
   },
 
+  buscarPorTicketOuPlaca(codigo: string): Promise<EstadiaItem> {
+    return requestJson<EstadiaItem>(
+      `/api/estadias/buscar?codigo=${encodeURIComponent(codigo)}`,
+    );
+  },
+
+  cadastrarCliente(payload: {
+    nome: string;
+    documento: string;
+    telefone: string;
+    modalidade: ModalidadeCliente;
+    placas: string;
+    vaga_fixa_codigo?: string;
+    mensalidade_reais: number;
+  }): Promise<ClienteItem> {
+    return requestJson<ClienteItem>('/api/clientes', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  registrarEntradaErrada(estadiaId: string, motivo: string): Promise<EstadiaItem> {
+    return requestJson<EstadiaItem>(`/api/estadias/${estadiaId}/entrada-errada`, {
+      method: 'POST',
+      body: JSON.stringify({ motivo }),
+    });
+  },
+
+  realocarVaga(estadiaId: string, novaVagaCodigo: string): Promise<EstadiaItem> {
+    return requestJson<EstadiaItem>(`/api/estadias/${estadiaId}/realocar-vaga`, {
+      method: 'POST',
+      body: JSON.stringify({ nova_vaga_codigo: novaVagaCodigo }),
+    });
+  },
+
   simularTempo(estadiaId: string, adicionarMinutos: number): Promise<EstadiaItem> {
     return requestJson<EstadiaItem>(`/api/estadias/${estadiaId}/simular-tempo`, {
       method: 'POST',
@@ -66,6 +104,36 @@ export const parkingApi = {
     return requestJson<EstadiaItem>(`/api/estadias/${estadiaId}/saida`, {
       method: 'POST',
       body: JSON.stringify({}),
+    });
+  },
+
+  marcarAvisosLidos(): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>('/api/avisos/lidos', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  emitirAviso(payload: {
+    nivel: 'INFO' | 'ALERTA' | 'CRITICO' | 'SUCESSO';
+    titulo: string;
+    mensagem: string;
+    placa?: string;
+    vaga_codigo?: string;
+  }): Promise<AvisoChatbotItem> {
+    return requestJson<AvisoChatbotItem>('/api/avisos', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  perguntarChatbot(payload: {
+    mensagem: string;
+    historico: Array<{ role: 'user' | 'assistant'; texto: string }>;
+  }): Promise<{ resposta: string }> {
+    return requestJson<{ resposta: string }>('/api/chatbot', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     });
   },
 

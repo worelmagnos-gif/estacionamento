@@ -22,6 +22,7 @@ class DomainEvent:
 class EntradaRegistrada(DomainEvent):
     estadia_id: str = ""
     placa: str = ""
+    ticket_codigo: str = ""
     vaga_codigo: str = ""
     tipo_veiculo: str = ""
     event_name: str = "EntradaRegistrada"
@@ -52,3 +53,21 @@ class SaidaLiberada(DomainEvent):
     placa: str = ""
     vaga_codigo: str = ""
     event_name: str = "SaidaLiberada"
+
+
+@dataclass(frozen=True)
+class EntradaErradaRegistrada(DomainEvent):
+    estadia_id: str = ""
+    placa: str = ""
+    vaga_codigo: str = ""
+    motivo: str = ""
+    event_name: str = "EntradaErradaRegistrada"
+
+
+@dataclass(frozen=True)
+class ClienteCadastrado(DomainEvent):
+    cliente_id: str = ""
+    nome: str = ""
+    modalidade: str = ""
+    vaga_fixa_codigo: str = ""
+    event_name: str = "ClienteCadastrado"

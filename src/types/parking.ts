@@ -1,6 +1,13 @@
 export type TipoVeiculo = 'AUTOMOVEL' | 'UTILITARIO' | 'MOTOCICLETA' | 'ELETRICO';
-export type MetodoPagamento = 'PIX' | 'CARTAO_CREDITO' | 'CARTAO_DEBITO' | 'DINHEIRO';
-export type StatusEstadia = 'ESTACIONADO' | 'AGUARDANDO_SAIDA' | 'FINALIZADO';
+export type MetodoPagamento =
+  | 'PIX'
+  | 'CARTAO_CREDITO'
+  | 'CARTAO_DEBITO'
+  | 'DINHEIRO'
+  | 'ISENTO_VAGA_FIXA'
+  | 'ENTRADA_ERRADA';
+export type StatusEstadia = 'ESTACIONADO' | 'AGUARDANDO_SAIDA' | 'FINALIZADO' | 'ENTRADA_ERRADA';
+export type ModalidadeCliente = 'MENSALISTA_FIXO' | 'ROTATIVO_CADASTRO';
 
 export interface CalculoAstResumo {
   valor_centavos: number;
@@ -21,6 +28,8 @@ export interface BpmnHistoricoItem {
 
 export interface EstadiaItem {
   id: string;
+  ticket_codigo: string;
+  ticket_barras: string;
   placa: string;
   placa_raw: string;
   padrao_placa: 'Mercosul' | 'Antiga';
@@ -29,6 +38,12 @@ export interface EstadiaItem {
   multiplicador: number;
   vaga_codigo: string;
   status: StatusEstadia;
+  cliente_id: string | null;
+  cliente_nome: string | null;
+  eh_vaga_fixa: boolean;
+  alerta_vaga_errada: boolean;
+  motivo_alerta: string | null;
+  motivo_entrada_errada: string | null;
   entrada_em: string;
   pago_em: string | null;
   saida_em: string | null;
@@ -47,6 +62,36 @@ export interface VagaItem {
   ocupada: boolean;
   estadia_atual_id: string | null;
   placa_atual: string | null;
+  eh_vaga_fixa: boolean;
+  vaga_fixa_cliente_id: string | null;
+  vaga_fixa_cliente_nome: string | null;
+}
+
+export interface ClienteItem {
+  id: string;
+  nome: string;
+  documento: string;
+  telefone: string;
+  modalidade: ModalidadeCliente;
+  modalidade_rotulo: string;
+  placas: string[];
+  vaga_fixa_codigo: string | null;
+  mensalidade_reais: number;
+  mensalidade_brl: string;
+  ativo: boolean;
+  criado_em: string;
+}
+
+export interface AvisoChatbotItem {
+  id: string;
+  nivel: 'INFO' | 'ALERTA' | 'CRITICO' | 'SUCESSO';
+  titulo: string;
+  mensagem: string;
+  placa: string | null;
+  vaga_codigo: string | null;
+  ticket_codigo: string | null;
+  lido: boolean;
+  timestamp: string;
 }
 
 export interface PoliticaTarifa {
@@ -114,15 +159,22 @@ export interface DashboardPayload {
     vagas_totais: number;
     vagas_livres: number;
     vagas_ocupadas: number;
+    vagas_fixas_total: number;
+    clientes_total: number;
+    clientes_fixos_total: number;
     veiculos_ativos: number;
+    alertas_vaga_errada: number;
+    avisos_nao_lidos: number;
     receita_realizada_brl: string;
     receita_estimada_patio_brl: string;
     total_finalizadas: number;
   };
   tarifa: PoliticaTarifa;
   vagas: VagaItem[];
+  clientes: ClienteItem[];
   estadias_ativas: EstadiaItem[];
   historico_finalizadas: EstadiaItem[];
+  avisos_chatbot: AvisoChatbotItem[];
   bpmn: {
     definicao: BpmnDefinicao;
     tokens_por_no: Record<string, number>;
@@ -135,6 +187,7 @@ export interface DashboardPayload {
 
 export interface ReciboPagamento {
   transacao_id: string;
+  ticket_codigo: string;
   placa: string;
   valor_centavos: number;
   valor_brl: string;

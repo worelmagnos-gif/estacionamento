@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRightLeft,
+  Bell,
   CarFront,
   Clock,
   Code2,
@@ -11,13 +13,19 @@ import {
   Plus,
   Search,
   SlidersHorizontal,
+  Ticket,
+  Users,
   X,
 } from 'lucide-react';
 import { ArchitectureInspectorView } from './components/ArchitectureInspectorView';
 import { BpmnDiagramView } from './components/BpmnDiagramView';
 import { CheckoutModal } from './components/CheckoutModal';
+import { ClientsView } from './components/ClientsView';
 import { MercosulPlate } from './components/MercosulPlate';
+import { NotificationChatbotDrawer } from './components/NotificationChatbotDrawer';
 import { TariffAstView } from './components/TariffAstView';
+import { TicketModal } from './components/TicketModal';
+import { WrongEntryModal } from './components/WrongEntryModal';
 import { parkingApi } from './services/parkingApi';
 import type {
   DashboardPayload,
@@ -27,10 +35,11 @@ import type {
   TipoVeiculo,
 } from './types/parking';
 
-type AbaAtiva = 'operacao' | 'tarifa' | 'bpmn' | 'arquitetura';
+type AbaAtiva = 'operacao' | 'clientes' | 'tarifa' | 'bpmn' | 'arquitetura';
 
 const TITULOS_ABAS: Record<AbaAtiva, string> = {
   operacao: 'Operação & Pátio',
+  clientes: 'Clientes & Vagas Fixas',
   tarifa: 'Tarifário & Motor AST',
   bpmn: 'Fluxo BPMN 2.0',
   arquitetura: 'Arquitetura SoS & DDD',
@@ -47,16 +56,16 @@ function formatarCronometro(segundosTotais: number): string {
 export default function App() {
   const [aba, setAba] = useState<AbaAtiva>('operacao');
   const [menuMobileAberto, setMenuMobileAberto] = useState(false);
+  const [chatbotAberto, setChatbotAberto] = useState(false);
 
   const [dashboard, setDashboard] = useState<DashboardPayload | null>(null);
   const [carregando, setCarregando] = useState(true);
   const [erroGeral, setErroGeral] = useState<string | null>(null);
 
-  // Relógio local para atualizar cronômetros a cada segundo
   const [tickMs, setTickMs] = useState<number>(() => Date.now());
   const [ultimaSincronizacaoMs, setUltimaSincronizacaoMs] = useState<number>(() => Date.now());
 
-  // Formulário de cadastro rápido de placa
+  // Entrada com placa + emissão de ticket
   const [placaInput, setPlacaInput] = useState('');
   const [tipoVeiculo, setTipoVeiculo] = useState<TipoVeiculo>('AUTOMOVEL');
   const [vagaCodigo, setVagaCodigo] = useState('');
@@ -64,12 +73,21 @@ export default function App() {
   const [enviandoEntrada, setEnviandoEntrada] = useState(false);
   const [erroEntrada, setErroEntrada] = useState<string | null>(null);
 
+  // Busca/Saída rápida por Ticket (tictic) ou Placa
+  const [ticketSaidaInput, setTicketSaidaInput] = useState('');
+  const [erroTicketSaida, setErroTicketSaida] = useState<string | null>(null);
+  const [buscandoTicket, setBuscandoTicket] = useState(false);
+
   // Filtros do pátio ativo
   const [buscaPlaca, setBuscaPlaca] = useState('');
-  const [filtroStatus, setFiltroStatus] = useState<'TODOS' | 'ESTACIONADO' | 'AGUARDANDO_SAIDA'>('TODOS');
+  const [filtroStatus, setFiltroStatus] = useState<
+    'TODOS' | 'ESTACIONADO' | 'AGUARDANDO_SAIDA' | 'ALERTAS'
+  >('TODOS');
 
-  // Modal de checkout / pagamento rotativo
+  // Modais
   const [estadiaCheckout, setEstadiaCheckout] = useState<EstadiaItem | null>(null);
+  const [estadiaTicket, setEstadiaTicket] = useState<EstadiaItem | null>(null);
+  const [estadiaErroVaga, setEstadiaErroVaga] = useState<EstadiaItem | null>(null);
   const [acaoEmCursoId, setAcaoEmCursoId] = useState<string | null>(null);
 
   const placaInputRef = useRef<HTMLInputElement | null>(null);
@@ -105,12 +123,31 @@ export default function App() {
     [dashboard],
   );
 
+  const clienteReconhecido = useMemo(() => {
+    const limpo = placaInput.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    if (!limpo || !dashboard) return null;
+    return (
+      dashboard.clientes.find((c) =>
+        c.placas.some((p) => p.replace(/[^A-Za-z0-9]/g, '').toUpperCase() === limpo),
+      ) ?? null
+    );
+  }, [placaInput, dashboard]);
+
   const estadiasFiltradas = useMemo(() => {
     if (!dashboard) return [];
     const termo = buscaPlaca.trim().toUpperCase();
     return dashboard.estadias_ativas.filter((e) => {
-      if (filtroStatus !== 'TODOS' && e.status !== filtroStatus) return false;
-      if (termo && !e.placa.includes(termo) && !e.vaga_codigo.includes(termo)) return false;
+      if (filtroStatus === 'ESTACIONADO' && e.status !== 'ESTACIONADO') return false;
+      if (filtroStatus === 'AGUARDANDO_SAIDA' && e.status !== 'AGUARDANDO_SAIDA') return false;
+      if (filtroStatus === 'ALERTAS' && !e.alerta_vaga_errada) return false;
+      if (
+        termo &&
+        !e.placa.includes(termo) &&
+        !e.vaga_codigo.includes(termo) &&
+        !e.ticket_codigo.includes(termo)
+      ) {
+        return false;
+      }
       return true;
     });
   }, [dashboard, buscaPlaca, filtroStatus]);
@@ -124,7 +161,7 @@ export default function App() {
     setEnviandoEntrada(true);
     setErroEntrada(null);
     try {
-      await parkingApi.registrarEntrada({
+      const novaEstadia = await parkingApi.registrarEntrada({
         placa: placaInput.trim(),
         tipo_veiculo: tipoVeiculo,
         vaga_codigo: vagaCodigo || undefined,
@@ -134,10 +171,27 @@ export default function App() {
       setVagaCodigo('');
       setMinutosRetroativos(0);
       await carregarDashboard();
+      setEstadiaTicket(novaEstadia);
     } catch (err) {
       setErroEntrada(err instanceof Error ? err.message : 'Não foi possível registrar a entrada.');
     } finally {
       setEnviandoEntrada(false);
+    }
+  };
+
+  const handleBuscarSaidaTicket = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ticketSaidaInput.trim()) return;
+    setBuscandoTicket(true);
+    setErroTicketSaida(null);
+    try {
+      const estadia = await parkingApi.buscarPorTicketOuPlaca(ticketSaidaInput.trim());
+      setTicketSaidaInput('');
+      setEstadiaCheckout(estadia);
+    } catch (err) {
+      setErroTicketSaida(err instanceof Error ? err.message : 'Ticket ou placa não encontrado.');
+    } finally {
+      setBuscandoTicket(false);
     }
   };
 
@@ -170,6 +224,16 @@ export default function App() {
     } finally {
       setAcaoEmCursoId(null);
     }
+  };
+
+  const handleCancelarEntradaErrada = async (estadiaId: string, motivo: string) => {
+    await parkingApi.registrarEntradaErrada(estadiaId, motivo);
+    await carregarDashboard();
+  };
+
+  const handleRealocarVaga = async (estadiaId: string, novaVaga: string) => {
+    await parkingApi.realocarVaga(estadiaId, novaVaga);
+    await carregarDashboard();
   };
 
   const focarNovaEntrada = () => {
@@ -215,6 +279,19 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => setAba('clientes')}
+              className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm font-medium transition-colors whitespace-nowrap ${
+                aba === 'clientes'
+                  ? 'bg-sky-50 text-sky-900'
+                  : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+              }`}
+            >
+              <Users className="h-4 w-4 shrink-0" />
+              <span>Clientes & Vagas Fixas</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setAba('tarifa')}
               className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm font-medium transition-colors whitespace-nowrap ${
                 aba === 'tarifa'
@@ -251,6 +328,24 @@ export default function App() {
               <Code2 className="h-4 w-4 shrink-0" />
               <span>Arquitetura SoS & DDD</span>
             </button>
+
+            <div className="pt-2">
+              <button
+                type="button"
+                onClick={() => setChatbotAberto(true)}
+                className="flex w-full items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-left text-sm font-medium text-slate-800 transition-colors hover:bg-slate-100 whitespace-nowrap"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Bell className="h-4 w-4 text-sky-700 shrink-0" />
+                  <span>Chatbot de Avisos</span>
+                </span>
+                {dashboard && dashboard.metricas.avisos_nao_lidos > 0 && (
+                  <span className="font-mono text-xs font-bold text-amber-700 tabular-nums">
+                    {dashboard.metricas.avisos_nao_lidos}
+                  </span>
+                )}
+              </button>
+            </div>
           </nav>
         </div>
 
@@ -324,6 +419,16 @@ export default function App() {
                   {TITULOS_ABAS[chave]}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuMobileAberto(false);
+                  setChatbotAberto(true);
+                }}
+                className="block w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-left text-sm font-medium text-slate-800"
+              >
+                Chatbot de Avisos
+              </button>
             </nav>
           </aside>
         </div>
@@ -386,19 +491,27 @@ export default function App() {
                       {dashboard.metricas.vagas_livres} / {dashboard.metricas.vagas_totais}
                     </span>
                     <span className="text-xs text-slate-500">
-                      {dashboard.metricas.vagas_ocupadas} ocupadas
+                      {dashboard.metricas.vagas_fixas_total} fixas reservadas
                     </span>
                   </div>
                 </div>
 
                 <div className="rounded-xl border border-slate-200 bg-white p-5">
-                  <div className="text-xs font-medium text-slate-500">Veículos em Rotativo</div>
+                  <div className="text-xs font-medium text-slate-500">Veículos & Ocorrências</div>
                   <div className="mt-2 flex items-baseline justify-between">
                     <span className="font-mono text-2xl font-bold text-slate-900 tabular-nums">
                       {dashboard.metricas.veiculos_ativos}
                     </span>
-                    <span className="text-xs text-slate-500">
-                      Fração de {dashboard.tarifa.fracao_minutos} min
+                    <span
+                      className={`text-xs font-medium ${
+                        dashboard.metricas.alertas_vaga_errada > 0
+                          ? 'text-red-700'
+                          : 'text-slate-500'
+                      }`}
+                    >
+                      {dashboard.metricas.alertas_vaga_errada > 0
+                        ? `${dashboard.metricas.alertas_vaga_errada} em vaga errada`
+                        : `${dashboard.metricas.clientes_fixos_total} clientes fixos`}
                     </span>
                   </div>
                 </div>
@@ -409,7 +522,9 @@ export default function App() {
                     <span className="font-mono text-2xl font-bold text-slate-900 tabular-nums">
                       {dashboard.metricas.receita_estimada_patio_brl}
                     </span>
-                    <span className="text-xs text-slate-500">Cálculo em tempo real</span>
+                    <span className="text-xs text-slate-500">
+                      Fração {dashboard.tarifa.fracao_minutos} min
+                    </span>
                   </div>
                 </div>
 
@@ -420,121 +535,187 @@ export default function App() {
                       {dashboard.metricas.receita_realizada_brl}
                     </span>
                     <span className="text-xs text-slate-500">
-                      {dashboard.metricas.total_finalizadas} saída(s)
+                      {dashboard.metricas.total_finalizadas} concluídas
                     </span>
                   </div>
                 </div>
               </div>
 
-              {/* Cadastro de Placa & Entrada Rotativa */}
-              <section className="rounded-xl border border-slate-200 bg-white p-6">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-4">
-                  <div>
-                    <h2 className="text-base font-semibold text-slate-900">
-                      Cadastro de Placa & Entrada Rotativa
-                    </h2>
-                    <p className="mt-0.5 text-xs text-slate-500">
-                      Validação pelo subsistema SLPR, alocação de vaga SCV e início da contagem por fração de horas.
-                    </p>
-                  </div>
-                  <span className="text-xs text-slate-500">
-                    Padrão Mercosul (ABC1D23) ou antigo (ABC1234)
-                  </span>
-                </div>
-
-                <form onSubmit={handleRegistrarEntrada} className="mt-5 grid grid-cols-1 items-end gap-4 md:grid-cols-12">
-                  <div className="flex items-center gap-4 md:col-span-4">
-                    <div className="hidden sm:block shrink-0">
-                      <MercosulPlate placa={placaPreview} padrao={padraoPreview} size="sm" />
+              {/* Cadastro de Placa (Ticket) + Validação Rápida de Saída por Ticket */}
+              <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+                <section className="rounded-xl border border-slate-200 bg-white p-6 xl:col-span-8">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-4">
+                    <div>
+                      <h2 className="text-base font-semibold text-slate-900">
+                        Entrada de Veículo & Emissão de Ticket
+                      </h2>
+                      <p className="mt-0.5 text-xs text-slate-500">
+                        Identifica clientes com vaga fixa automaticamente e emite ticket rotativo com código de barras.
+                      </p>
                     </div>
-                    <div className="flex-1">
-                      <label htmlFor="placa-entrada" className="block text-xs font-medium text-slate-700">
-                        Placa do Veículo
-                      </label>
-                      <input
-                        ref={placaInputRef}
-                        id="placa-entrada"
-                        type="text"
-                        maxLength={8}
-                        placeholder="Ex: BRA2E19"
-                        value={placaInput}
-                        onChange={(e) => setPlacaInput(e.target.value.toUpperCase())}
-                        className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm font-semibold uppercase tracking-wider text-slate-900 placeholder:font-normal placeholder:tracking-normal placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="md:col-span-3">
-                    <label htmlFor="tipo-entrada" className="block text-xs font-medium text-slate-700">
-                      Categoria
-                    </label>
-                    <select
-                      id="tipo-entrada"
-                      value={tipoVeiculo}
-                      onChange={(e) => setTipoVeiculo(e.target.value as TipoVeiculo)}
-                      className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-sky-600 focus:outline-none"
-                    >
-                      <option value="AUTOMOVEL">Automóvel (1.0x)</option>
-                      <option value="UTILITARIO">Utilitário / SUV (1.25x)</option>
-                      <option value="ELETRICO">Veículo Elétrico (0.9x)</option>
-                      <option value="MOTOCICLETA">Motocicleta (0.6x)</option>
-                    </select>
-                  </div>
-
-                  <div className="md:col-span-2">
-                    <label htmlFor="vaga-entrada" className="block text-xs font-medium text-slate-700">
-                      Vaga
-                    </label>
-                    <select
-                      id="vaga-entrada"
-                      value={vagaCodigo}
-                      onChange={(e) => setVagaCodigo(e.target.value)}
-                      className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-sky-600 focus:outline-none"
-                    >
-                      <option value="">Automática ({vagasLivres.length} livres)</option>
-                      {vagasLivres.map((v) => (
-                        <option key={v.codigo} value={v.codigo}>
-                          {v.codigo} · {v.setor.split('·')[0].trim()}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="md:col-span-2">
-                    <label htmlFor="retro-entrada" className="block text-xs font-medium text-slate-700">
-                      Entrada Inicial
-                    </label>
-                    <select
-                      id="retro-entrada"
-                      value={minutosRetroativos}
-                      onChange={(e) => setMinutosRetroativos(Number(e.target.value))}
-                      className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-sky-600 focus:outline-none"
-                    >
-                      <option value={0}>Agora (0 min)</option>
-                      <option value={10}>Simular 10 min (Tol.)</option>
-                      <option value={45}>Simular 45 min (1ª h)</option>
-                      <option value={80}>Simular 1h 20m (+2 fraç.)</option>
-                      <option value={160}>Simular 2h 40m</option>
-                    </select>
-                  </div>
-
-                  <div className="md:col-span-1">
                     <button
-                      type="submit"
-                      disabled={enviandoEntrada || vagasLivres.length === 0}
-                      className="w-full rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+                      type="button"
+                      onClick={() => setAba('clientes')}
+                      className="text-xs font-medium text-sky-700 hover:underline whitespace-nowrap"
                     >
-                      {enviandoEntrada ? '...' : 'Entrar'}
+                      Cadastrar novo cliente
                     </button>
                   </div>
-                </form>
 
-                {erroEntrada && (
-                  <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
-                    {erroEntrada}
+                  <form onSubmit={handleRegistrarEntrada} className="mt-5 grid grid-cols-1 items-end gap-4 md:grid-cols-12">
+                    <div className="flex items-center gap-4 md:col-span-4">
+                      <div className="hidden sm:block shrink-0">
+                        <MercosulPlate placa={placaPreview} padrao={padraoPreview} size="sm" />
+                      </div>
+                      <div className="flex-1">
+                        <label htmlFor="placa-entrada" className="block text-xs font-medium text-slate-700">
+                          Placa do Veículo
+                        </label>
+                        <input
+                          ref={placaInputRef}
+                          id="placa-entrada"
+                          type="text"
+                          maxLength={8}
+                          placeholder="Ex: BRA2E19"
+                          value={placaInput}
+                          onChange={(e) => setPlacaInput(e.target.value.toUpperCase())}
+                          className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm font-semibold uppercase tracking-wider text-slate-900 placeholder:font-normal placeholder:tracking-normal placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="md:col-span-3">
+                      <label htmlFor="tipo-entrada" className="block text-xs font-medium text-slate-700">
+                        Categoria
+                      </label>
+                      <select
+                        id="tipo-entrada"
+                        value={tipoVeiculo}
+                        onChange={(e) => setTipoVeiculo(e.target.value as TipoVeiculo)}
+                        className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-sky-600 focus:outline-none"
+                      >
+                        <option value="AUTOMOVEL">Automóvel (1.0x)</option>
+                        <option value="UTILITARIO">Utilitário / SUV (1.25x)</option>
+                        <option value="ELETRICO">Veículo Elétrico (0.9x)</option>
+                        <option value="MOTOCICLETA">Motocicleta (0.6x)</option>
+                      </select>
+                    </div>
+
+                    <div className="md:col-span-3">
+                      <label htmlFor="vaga-entrada" className="block text-xs font-medium text-slate-700">
+                        Vaga
+                      </label>
+                      <select
+                        id="vaga-entrada"
+                        value={vagaCodigo}
+                        onChange={(e) => setVagaCodigo(e.target.value)}
+                        className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-sky-600 focus:outline-none"
+                      >
+                        <option value="">Automática ({vagasLivres.length} livres)</option>
+                        {vagasLivres.map((v) => (
+                          <option key={v.codigo} value={v.codigo}>
+                            {v.codigo} {v.eh_vaga_fixa ? `· Fixa (${v.vaga_fixa_cliente_nome})` : '· Rotativa'}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="md:col-span-2">
+                      <button
+                        type="submit"
+                        disabled={enviandoEntrada || vagasLivres.length === 0}
+                        className="w-full rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+                      >
+                        {enviandoEntrada ? '...' : 'Emitir Ticket'}
+                      </button>
+                    </div>
+                  </form>
+
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div className="flex items-center gap-2">
+                      <label htmlFor="retro-entrada" className="text-slate-500">
+                        Simular entrada retroativa:
+                      </label>
+                      <select
+                        id="retro-entrada"
+                        value={minutosRetroativos}
+                        onChange={(e) => setMinutosRetroativos(Number(e.target.value))}
+                        className="rounded border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700"
+                      >
+                        <option value={0}>Agora (0 min)</option>
+                        <option value={10}>10 min (Tolerância)</option>
+                        <option value={45}>45 min (1ª hora)</option>
+                        <option value={80}>1h 20m (+2 frações)</option>
+                        <option value={160}>2h 40m</option>
+                      </select>
+                    </div>
+
+                    {clienteReconhecido && (
+                      <div className="font-medium text-sky-800">
+                        Cliente identificado: {clienteReconhecido.nome}
+                        {clienteReconhecido.vaga_fixa_codigo
+                          ? ` · Vaga Fixa ${clienteReconhecido.vaga_fixa_codigo} (Isento)`
+                          : ' · Cadastro Rotativo'}
+                      </div>
+                    )}
                   </div>
-                )}
-              </section>
+
+                  {erroEntrada && (
+                    <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                      {erroEntrada}
+                    </div>
+                  )}
+                </section>
+
+                {/* Saída Rápida com Ticket (tictic) ou Placa */}
+                <section className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-6 xl:col-span-4">
+                  <div>
+                    <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                      <div className="flex items-center gap-2">
+                        <Ticket className="h-4 w-4 text-sky-700" />
+                        <h2 className="text-base font-semibold text-slate-900">
+                          Saída com Ticket
+                        </h2>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setChatbotAberto(true)}
+                        className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-700 hover:underline"
+                      >
+                        <Bell className="h-3.5 w-3.5" />
+                        <span>Avisos ({dashboard.metricas.avisos_nao_lidos})</span>
+                      </button>
+                    </div>
+                    <p className="mt-2 text-xs text-slate-500">
+                      Leia o código do ticket (ex: <code className="font-mono">TK-...</code>) ou digite a placa para cobrar e liberar a cancela.
+                    </p>
+                  </div>
+
+                  <form onSubmit={handleBuscarSaidaTicket} className="mt-4 space-y-3">
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        placeholder="Ticket TK-... ou Placa"
+                        value={ticketSaidaInput}
+                        onChange={(e) => setTicketSaidaInput(e.target.value.toUpperCase())}
+                        className="flex-1 rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm uppercase text-slate-900 placeholder:font-sans placeholder:normal-case placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={buscandoTicket || !ticketSaidaInput.trim()}
+                        className="rounded-lg bg-sky-700 px-4 py-2 text-xs font-medium text-white hover:bg-sky-800 disabled:opacity-50 whitespace-nowrap"
+                      >
+                        {buscandoTicket ? '...' : 'Validar'}
+                      </button>
+                    </div>
+                    {erroTicketSaida && (
+                      <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                        {erroTicketSaida}
+                      </div>
+                    )}
+                  </form>
+                </section>
+              </div>
 
               {/* Grid Principal: Pátio Ativo + Mapa de Vagas & Histórico */}
               <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
@@ -546,7 +727,7 @@ export default function App() {
                         Veículos Estacionados ({estadiasFiltradas.length})
                       </h2>
                       <p className="mt-0.5 text-xs text-slate-500">
-                        Atualização automática por fração de {dashboard.tarifa.fracao_minutos} minutos
+                        Tickets ativos, clientes de vaga fixa e ocorrências de entrada/vaga errada
                       </p>
                     </div>
 
@@ -555,10 +736,10 @@ export default function App() {
                         <Search className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-slate-400" />
                         <input
                           type="text"
-                          placeholder="Buscar placa ou vaga..."
+                          placeholder="Buscar placa, ticket ou vaga..."
                           value={buscaPlaca}
                           onChange={(e) => setBuscaPlaca(e.target.value)}
-                          className="w-44 rounded-lg border border-slate-200 py-1.5 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
+                          className="w-48 rounded-lg border border-slate-200 py-1.5 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
                         />
                       </div>
 
@@ -568,6 +749,7 @@ export default function App() {
                             ['TODOS', 'Todos'],
                             ['ESTACIONADO', 'No Pátio'],
                             ['AGUARDANDO_SAIDA', 'Pagos'],
+                            ['ALERTAS', 'Vaga Errada'],
                           ] as const
                         ).map(([chave, rotulo]) => (
                           <button
@@ -593,7 +775,7 @@ export default function App() {
                         Nenhum veículo encontrado neste filtro.
                       </p>
                       <p className="mt-1 text-xs text-slate-500">
-                        Registre uma nova placa no formulário acima para iniciar uma estadia rotativa.
+                        Registre uma nova placa acima para emitir um ticket de entrada.
                       </p>
                     </div>
                   ) : (
@@ -601,11 +783,11 @@ export default function App() {
                       <table className="w-full text-left text-sm">
                         <thead>
                           <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                            <th className="px-6 py-3">Placa</th>
-                            <th className="px-4 py-3">Vaga · Veículo</th>
+                            <th className="px-6 py-3">Placa · Ticket</th>
+                            <th className="px-4 py-3">Vaga · Modalidade</th>
                             <th className="px-4 py-3">Permanência</th>
-                            <th className="px-4 py-3">Frações (AST)</th>
-                            <th className="px-4 py-3 text-right">Valor Atual</th>
+                            <th className="px-4 py-3">Regra / Ocorrência</th>
+                            <th className="px-4 py-3 text-right">Valor</th>
                             <th className="px-6 py-3 text-right">Ações</th>
                           </tr>
                         </thead>
@@ -619,20 +801,37 @@ export default function App() {
                             const ocupado = acaoEmCursoId === estadia.id;
 
                             return (
-                              <tr key={estadia.id} className="transition-colors hover:bg-slate-50/70">
+                              <tr
+                                key={estadia.id}
+                                className={`transition-colors hover:bg-slate-50/70 ${
+                                  estadia.alerta_vaga_errada ? 'bg-amber-50/40' : ''
+                                }`}
+                              >
                                 <td className="px-6 py-3.5">
                                   <MercosulPlate
                                     placa={estadia.placa}
                                     padrao={estadia.padrao_placa}
                                     size="sm"
                                   />
+                                  <button
+                                    type="button"
+                                    onClick={() => setEstadiaTicket(estadia)}
+                                    className="mt-1.5 flex items-center gap-1 font-mono text-[11px] font-medium text-sky-700 hover:underline"
+                                  >
+                                    <Ticket className="h-3 w-3" />
+                                    <span>{estadia.ticket_codigo}</span>
+                                  </button>
                                 </td>
                                 <td className="px-4 py-3.5">
                                   <div className="font-mono text-xs font-semibold text-slate-900">
                                     Vaga {estadia.vaga_codigo}
                                   </div>
                                   <div className="mt-0.5 text-xs text-slate-500">
-                                    {estadia.tipo_veiculo_rotulo}
+                                    {estadia.eh_vaga_fixa
+                                      ? `Vaga Fixa · ${estadia.cliente_nome}`
+                                      : estadia.cliente_nome
+                                        ? `${estadia.cliente_nome} · Rotativo`
+                                        : estadia.tipo_veiculo_rotulo}
                                   </div>
                                 </td>
                                 <td className="px-4 py-3.5">
@@ -641,39 +840,72 @@ export default function App() {
                                     <span>{formatarCronometro(segAtual)}</span>
                                   </div>
                                   <div className="mt-0.5 text-[11px] text-slate-500">
-                                    Entrada {new Date(estadia.entrada_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
+                                    Entrada{' '}
+                                    {new Date(estadia.entrada_em).toLocaleTimeString('pt-BR', {
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    })}
                                   </div>
                                 </td>
                                 <td className="px-4 py-3.5">
                                   <div className="text-xs font-medium text-slate-800">
                                     {estadia.calculo_ast.blocos_cobrados_label}
                                   </div>
-                                  <div
-                                    className={`mt-0.5 text-[11px] font-medium ${
-                                      pago ? 'text-emerald-700' : 'text-amber-700'
-                                    }`}
-                                  >
-                                    {pago ? 'Pago · Aguardando saída' : 'Em permanência rotativa'}
-                                  </div>
+                                  {estadia.alerta_vaga_errada ? (
+                                    <div className="mt-0.5 flex items-center gap-1 text-[11px] font-semibold text-red-700">
+                                      <AlertTriangle className="h-3 w-3 shrink-0" />
+                                      <span>Vaga errada (corrigir)</span>
+                                    </div>
+                                  ) : (
+                                    <div
+                                      className={`mt-0.5 text-[11px] font-medium ${
+                                        pago
+                                          ? 'text-emerald-700'
+                                          : estadia.eh_vaga_fixa
+                                            ? 'text-sky-800'
+                                            : 'text-amber-700'
+                                      }`}
+                                    >
+                                      {pago
+                                        ? 'Pago · Aguardando saída'
+                                        : estadia.eh_vaga_fixa
+                                          ? 'Mensalista · Saída direta'
+                                          : 'Em permanência rotativa'}
+                                    </div>
+                                  )}
                                 </td>
                                 <td className="px-4 py-3.5 text-right font-mono text-sm font-bold text-slate-900 tabular-nums">
                                   {estadia.calculo_ast.valor_brl}
                                 </td>
                                 <td className="px-6 py-3.5 text-right">
-                                  <div className="inline-flex items-center justify-end gap-2">
-                                    {!pago && (
+                                  <div className="inline-flex items-center justify-end gap-1.5">
+                                    {!pago && !estadia.eh_vaga_fixa && (
                                       <button
                                         type="button"
                                         disabled={ocupado}
                                         onClick={() => handleAvancarTempo(estadia.id, 15)}
-                                        title="Simular +15 minutos de permanência"
-                                        className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                                        title="Simular +15 minutos"
+                                        className="rounded-md border border-slate-200 bg-white px-2 py-1.5 font-mono text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
                                       >
                                         +15m
                                       </button>
                                     )}
 
-                                    {pago ? (
+                                    <button
+                                      type="button"
+                                      disabled={ocupado}
+                                      onClick={() => setEstadiaErroVaga(estadia)}
+                                      title="Tratar entrada errada ou trocar de vaga"
+                                      className={`rounded-md border px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                                        estadia.alerta_vaga_errada
+                                          ? 'border-red-300 bg-red-50 text-red-800 hover:bg-red-100'
+                                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                                      }`}
+                                    >
+                                      Erro
+                                    </button>
+
+                                    {pago || estadia.eh_vaga_fixa ? (
                                       <button
                                         type="button"
                                         disabled={ocupado}
@@ -681,7 +913,7 @@ export default function App() {
                                         className="inline-flex items-center gap-1.5 rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-emerald-800 disabled:opacity-50 whitespace-nowrap"
                                       >
                                         <DoorOpen className="h-3.5 w-3.5" />
-                                        <span>Liberar</span>
+                                        <span>Sair</span>
                                       </button>
                                     ) : (
                                       <button
@@ -705,7 +937,7 @@ export default function App() {
                   )}
                 </section>
 
-                {/* Coluna Direita: Mapa de Vagas + Saídas Concluídas */}
+                {/* Coluna Direita: Mapa de Vagas + Saídas & Ocorrências */}
                 <div className="space-y-6 xl:col-span-4">
                   <section className="rounded-xl border border-slate-200 bg-white p-5">
                     <div className="flex items-center justify-between border-b border-slate-100 pb-3">
@@ -714,7 +946,7 @@ export default function App() {
                         <h3 className="text-sm font-semibold text-slate-900">Mapa de Vagas (SCV)</h3>
                       </div>
                       <span className="font-mono text-xs text-slate-500 tabular-nums">
-                        {dashboard.metricas.vagas_livres} livres
+                        {dashboard.metricas.vagas_livres} livres · {dashboard.metricas.vagas_fixas_total} fixas
                       </span>
                     </div>
 
@@ -723,6 +955,8 @@ export default function App() {
                         const estadiaDaVaga = vaga.estadia_atual_id
                           ? dashboard.estadias_ativas.find((e) => e.id === vaga.estadia_atual_id)
                           : undefined;
+
+                        const invasao = Boolean(estadiaDaVaga?.alerta_vaga_errada);
 
                         return (
                           <button
@@ -737,9 +971,13 @@ export default function App() {
                               }
                             }}
                             className={`flex flex-col items-start justify-between rounded-lg border p-2.5 text-left transition-colors ${
-                              vaga.ocupada
-                                ? 'border-amber-200 bg-amber-50/70 hover:bg-amber-50'
-                                : 'border-slate-200 bg-slate-50 hover:border-sky-400 hover:bg-sky-50/50'
+                              invasao
+                                ? 'border-red-300 bg-red-50 hover:bg-red-100/80'
+                                : vaga.ocupada
+                                  ? 'border-amber-200 bg-amber-50/70 hover:bg-amber-50'
+                                  : vaga.eh_vaga_fixa
+                                    ? 'border-sky-200 bg-sky-50/70 hover:bg-sky-50'
+                                    : 'border-slate-200 bg-slate-50 hover:border-sky-400 hover:bg-sky-50/50'
                             }`}
                           >
                             <div className="flex w-full items-center justify-between">
@@ -748,14 +986,29 @@ export default function App() {
                               </span>
                               <span
                                 className={`text-[10px] font-semibold ${
-                                  vaga.ocupada ? 'text-amber-800' : 'text-emerald-700'
+                                  invasao
+                                    ? 'text-red-700'
+                                    : vaga.ocupada
+                                      ? 'text-amber-800'
+                                      : vaga.eh_vaga_fixa
+                                        ? 'text-sky-800'
+                                        : 'text-emerald-700'
                                 }`}
                               >
-                                {vaga.ocupada ? 'Ocupada' : 'Livre'}
+                                {invasao
+                                  ? 'Errada'
+                                  : vaga.ocupada
+                                    ? 'Ocupada'
+                                    : vaga.eh_vaga_fixa
+                                      ? 'Fixa'
+                                      : 'Livre'}
                               </span>
                             </div>
                             <div className="mt-1.5 w-full truncate font-mono text-[11px] text-slate-600">
-                              {vaga.placa_atual || vaga.tipo_preferencial.slice(0, 5)}
+                              {vaga.placa_atual ||
+                                (vaga.eh_vaga_fixa
+                                  ? vaga.vaga_fixa_cliente_nome?.split(' ')[0]
+                                  : vaga.tipo_preferencial.slice(0, 5))}
                             </div>
                           </button>
                         );
@@ -765,7 +1018,9 @@ export default function App() {
 
                   <section className="rounded-xl border border-slate-200 bg-white p-5">
                     <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                      <h3 className="text-sm font-semibold text-slate-900">Saídas Recentes</h3>
+                      <h3 className="text-sm font-semibold text-slate-900">
+                        Saídas & Entradas Erradas
+                      </h3>
                       <span className="font-mono text-xs text-slate-500 tabular-nums">
                         {dashboard.historico_finalizadas.length} registros
                       </span>
@@ -777,27 +1032,49 @@ export default function App() {
                       </p>
                     ) : (
                       <ul className="mt-2 divide-y divide-slate-100">
-                        {dashboard.historico_finalizadas.slice(0, 6).map((item) => (
-                          <li key={item.id} className="flex items-center justify-between gap-3 py-2.5 text-xs">
-                            <div>
-                              <div className="font-mono font-semibold text-slate-900">
-                                {item.placa} · Vaga {item.vaga_codigo}
+                        {dashboard.historico_finalizadas.slice(0, 6).map((item) => {
+                          const ehErro = item.status === 'ENTRADA_ERRADA';
+                          return (
+                            <li
+                              key={item.id}
+                              className="flex items-center justify-between gap-3 py-2.5 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-mono font-semibold text-slate-900 truncate">
+                                  {item.placa} · {item.ticket_codigo} · Vaga {item.vaga_codigo}
+                                </div>
+                                <div className="text-[11px] text-slate-500 truncate">
+                                  {ehErro
+                                    ? `Entrada errada: ${item.motivo_entrada_errada}`
+                                    : `${item.minutos_decorridos} min · ${
+                                        item.eh_vaga_fixa
+                                          ? 'Vaga Fixa'
+                                          : item.metodo_pagamento ?? 'Isento'
+                                      }`}
+                                </div>
                               </div>
-                              <div className="text-[11px] text-slate-500">
-                                {item.minutos_decorridos} min · {item.metodo_pagamento ?? 'Isento'}
-                              </div>
-                            </div>
-                            <span className="font-mono font-semibold text-emerald-700 tabular-nums">
-                              {item.calculo_ast.valor_brl}
-                            </span>
-                          </li>
-                        ))}
+                              <span
+                                className={`font-mono font-semibold tabular-nums shrink-0 ${
+                                  ehErro ? 'text-red-700' : 'text-emerald-700'
+                                }`}
+                              >
+                                {item.calculo_ast.valor_brl}
+                              </span>
+                            </li>
+                          );
+                        })}
                       </ul>
                     )}
                   </section>
                 </div>
               </div>
             </div>
+          ) : aba === 'clientes' ? (
+            <ClientsView
+              clientes={dashboard.clientes}
+              vagas={dashboard.vagas}
+              onClienteCadastrado={carregarDashboard}
+            />
           ) : aba === 'tarifa' ? (
             <TariffAstView tarifa={dashboard.tarifa} onAtualizarTarifa={carregarDashboard} />
           ) : aba === 'bpmn' ? (
@@ -822,8 +1099,34 @@ export default function App() {
           onClose={() => setEstadiaCheckout(null)}
           onConfirmarPagamento={handleConfirmarPagamento}
           onLiberarSaida={handleLiberarSaida}
+          onAbrirTicket={(est) => setEstadiaTicket(est)}
         />
       )}
+
+      {estadiaTicket && (
+        <TicketModal
+          estadia={estadiaTicket}
+          onClose={() => setEstadiaTicket(null)}
+          onIrParaSaida={(est) => setEstadiaCheckout(est)}
+        />
+      )}
+
+      {estadiaErroVaga && (
+        <WrongEntryModal
+          estadia={estadiaErroVaga}
+          vagasLivres={vagasLivres}
+          onClose={() => setEstadiaErroVaga(null)}
+          onCancelarEntradaErrada={handleCancelarEntradaErrada}
+          onRealocarVaga={handleRealocarVaga}
+        />
+      )}
+
+      <NotificationChatbotDrawer
+        aberto={chatbotAberto}
+        avisos={dashboard?.avisos_chatbot ?? []}
+        onFechar={() => setChatbotAberto(false)}
+        onAtualizarDashboard={carregarDashboard}
+      />
     </div>
   );
 }

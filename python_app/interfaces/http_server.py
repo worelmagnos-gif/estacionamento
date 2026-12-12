@@ -8,7 +8,7 @@ import re
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from python_app.application.services import EstacionamentoApplicationService
 from python_app.ast_engine.code_inspector import inspecionar_arquitetura_ast
@@ -19,6 +19,7 @@ _CONTEXTO = SqlitePersistenceContext()
 _SERVICO = EstacionamentoApplicationService(
     estadia_repo=_CONTEXTO,
     vaga_repo=_CONTEXTO,
+    cliente_repo=_CONTEXTO,
     tarifa_repo=_CONTEXTO,
     sos_event_logger=_CONTEXTO,
 )
@@ -46,7 +47,8 @@ class EstacionamentoHttpHandler(BaseHTTPRequestHandler):
         return json.loads(bruto) if bruto else {}
 
     def do_GET(self) -> None:
-        path = urlparse(self.path).path
+        parsed = urlparse(self.path)
+        path = parsed.path
         try:
             if path == "/health":
                 self._enviar_json(HTTPStatus.OK, {"status": "ok", "runtime": "python-3.11"})
@@ -60,6 +62,11 @@ class EstacionamentoHttpHandler(BaseHTTPRequestHandler):
                 return
             if path == "/arquitetura/ast":
                 self._enviar_json(HTTPStatus.OK, inspecionar_arquitetura_ast())
+                return
+            if path == "/estadias/buscar":
+                qs = parse_qs(parsed.query)
+                codigo = (qs.get("codigo") or [""])[0]
+                self._enviar_json(HTTPStatus.OK, _SERVICO.buscar_por_ticket_ou_placa(codigo))
                 return
 
             m_cotacao = re.match(r"^/estadias/([^/]+)/cotacao$", path)
@@ -84,6 +91,35 @@ class EstacionamentoHttpHandler(BaseHTTPRequestHandler):
                     tipo_veiculo_raw=str(body.get("tipo_veiculo", "AUTOMOVEL")),
                     vaga_codigo=body.get("vaga_codigo") or None,
                     minutos_retroativos=int(body.get("minutos_retroativos", 0)),
+                )
+                self._enviar_json(HTTPStatus.CREATED, res)
+                return
+
+            if path == "/clientes":
+                res = _SERVICO.cadastrar_cliente(
+                    nome=str(body.get("nome", "")),
+                    documento=str(body.get("documento", "")),
+                    telefone=str(body.get("telefone", "")),
+                    modalidade_raw=str(body.get("modalidade", "MENSALISTA_FIXO")),
+                    placas_raw=body.get("placas", []),
+                    vaga_fixa_codigo=body.get("vaga_fixa_codigo") or None,
+                    mensalidade_reais=float(body.get("mensalidade_reais", 0)),
+                )
+                self._enviar_json(HTTPStatus.CREATED, res)
+                return
+
+            if path == "/avisos/lidos":
+                _SERVICO.marcar_avisos_lidos()
+                self._enviar_json(HTTPStatus.OK, {"ok": True})
+                return
+
+            if path == "/avisos":
+                res = _SERVICO.emitir_aviso_operador(
+                    nivel=str(body.get("nivel", "ALERTA")),
+                    titulo=str(body.get("titulo", "")),
+                    mensagem=str(body.get("mensagem", "")),
+                    placa=body.get("placa"),
+                    vaga_codigo=body.get("vaga_codigo"),
                 )
                 self._enviar_json(HTTPStatus.CREATED, res)
                 return
@@ -118,6 +154,24 @@ class EstacionamentoHttpHandler(BaseHTTPRequestHandler):
             m_saida = re.match(r"^/estadias/([^/]+)/saida$", path)
             if m_saida:
                 res = _SERVICO.liberar_saida(estadia_id=m_saida.group(1))
+                self._enviar_json(HTTPStatus.OK, res)
+                return
+
+            m_errada = re.match(r"^/estadias/([^/]+)/entrada-errada$", path)
+            if m_errada:
+                res = _SERVICO.registrar_entrada_errada(
+                    estadia_id=m_errada.group(1),
+                    motivo=str(body.get("motivo", "Veículo entrou na pista ou vaga errada")),
+                )
+                self._enviar_json(HTTPStatus.OK, res)
+                return
+
+            m_realocar = re.match(r"^/estadias/([^/]+)/realocar-vaga$", path)
+            if m_realocar:
+                res = _SERVICO.realocar_vaga(
+                    estadia_id=m_realocar.group(1),
+                    nova_vaga_codigo=str(body.get("nova_vaga_codigo", "")),
+                )
                 self._enviar_json(HTTPStatus.OK, res)
                 return
 
